@@ -1,105 +1,73 @@
-# Shortest Path Blitz — build notes
+# Shortest Path Blitz v2 — build notes
 
 Entry for `u-hamsyh-shortest-path-blitz-fastest-solver-wins-2c8a95d6`
 (pot $2; 1st $1.30 / 2nd $0.40 / 3rd $0.30; deadline 2026-12-12T23:00Z).
-Handle @kalluto. BUILD ONLY — no submit without the user confirming the
-exact commit + title.
+Handle @kalluto. v2 replaces v1 (commit 8b4d25b, submission
+01a25ed1-112e-7537-aa10-d73635972d15) under Force_Last.
 
-## Method
+## What changed vs v1
 
-The top-rank analysis (`workspace/makefun/code-sprints-toprank.md`, §2)
-showed the leaders converged on one stack; this entry implements it:
+From the v2 research plan (`workspace/makefun/code-sprints-v2-plan.md`,
+§2; full report `workspace/makefun/shortest-path-v2-exp/REPORT.md`),
+`final2.py` = micro-opts + flat target array + gated inline chain-walk
++ gated bidirectional few-pair + direct `_json` import:
 
-1. **One Dijkstra per distinct source, never per query.** Queries are
-   grouped by source and deduplicated by pair (the 50k-queries / 25-pairs
-   hidden test collapses to 25 answers). Each run stops the moment its
-   source's targets are all settled. `s == t` answers 0 without a search.
-2. **Packed single-int heap keys** (`dist << 15 | node`, N ≤ 25,000 <
-   2^15) so `heapq` compares one int, not a tuple.
-3. **C-speed parsing.** The `_json` C scanner over the whole file:
-   `json.loads(b'[' + data.replace(b' ', b',').replace(b'\n', b',')[:-1]
-   + b']')`, with a `map(int, data.split())` fallback. Measured 9.8 ms vs
-   29.9 ms for split+map on the practice input (local, 5-run mean).
-4. **Dial cyclic buckets when max edge weight ≤ 2** (the 0/1/2 ties test).
-   Bucket span is at most maxw, so `dist mod (maxw+1)` is unambiguous;
-   bucket count ≤ 3. A `pending` counter terminates the run when all
-   remaining targets are unreachable (an empty-bucket scan would spin
-   forever otherwise).
-5. **Zero-weight fast path in heap mode.** Zero edges settle their targets
-   at the same distance via a stack, no heap push. Correctness: the popped
-   distance d is the minimum unsettled distance, and zero edges keep d, so
-   d is final for those nodes; settled nodes are marked with a dist
-   sentinel of -1, which also makes stale heap entries fail the
-   `dist[u] != d` check with a single comparison.
-6. **Touched-list distance reset.** No fresh N-array per source — the
-   458/291-source hidden tests punish per-source setup cost.
-7. **Exact Python ints throughout** (answers pass 2^53); INF = 2^62.
-   Parallel edges are all kept (keeping only first/last is a listed bug);
-   zero edges, zero cycles, self-loops all handled.
-8. **File I/O the portable way.** Input from `MAKEFUN_INPUT_DIR`, output
-   to `MAKEFUN_OUTPUT_DIR`, falling back to `/input` / `/output`. See
-   "The /input lesson" below — this was a real bug found by grade-local.
+1. **Micro-opts** (parse/grouping/output): `_json` via `translate`,
+   `"\n".join(map(str, ans))` output, zip-slice grouping. −3.3% total.
+2. **Flat target array**: `[None]*N` holding each target's query-index
+   list, set/cleared per source via the touched pattern — replaces the
+   `istgt` bytearray + `tset.pop(u)` dict hash per settled target. −3.5%.
+3. **Inline chain walk** (gated): relaxing u→v with indeg(v)==1 settles
+   v immediately (its only path is via u) with no heap push, and walks
+   its single-successor chain the same way, answering targets en route.
+   Gate: mean nodes/source ≥ 500 AND degree-(1,1) fraction ≥ 10%;
+   indeg computed only when gate 1 passes. Two bugs were found and fixed
+   during research by the reference-output check (self-loop infinite
+   loop; branching walk nodes' edges never relaxed — 7,885/10,000 wrong
+   in the buggy version). The shipped code is the fixed inline walk.
+4. **Bidirectional Dijkstra, few-pair mode** (gated to ≤ 64 distinct
+   pairs and N ≥ 1,000): forward from s + backward on reversed edges
+   from t, stop when top_f + top_b ≥ μ. Only the repeated-pairs family
+   hits this gate among the test cases.
+5. **Direct `_json` import**: `from _json import make_scanner` with a
+   minimal context object — `import json` costs ~10.8 ms CPU per fresh
+   process (json/__init__ + re), and the grader runs a fresh process per
+   case, so it counts in full against the null control. Parse speed is
+   identical.
 
-## Validation
+Unchanged from v1: packed-int Dijkstra per source + early stop + pair
+dedupe, Dial cyclic buckets (maxw ≤ 2), zero-weight fast path, exact
+ints (INF = 2^62), file I/O (`MAKEFUN_INPUT_DIR` /
+`MAKEFUN_OUTPUT_DIR` first, `/input` / `/output` fallback, token-count
+validation for multi-file dirs).
 
-- Kit `grade-local --driver process --worktree` (Python 3.13.0):
-  **4/4 public examples pass, score 100** (ex1-brief, ex2-edges,
-  ex3-single, p1-practice). Note: this machine has no Python 3.13, so a
-  standalone 3.13.0 was downloaded from astral-sh/python-build-standalone
-  into `workspace/py313-python/` for the check; the grader runs 3.13.17.
-- 9 synthetic hidden-like tests (chain 20k nodes, fan-out 21k, 0/1/2 ties
-  grid, repeated pairs 50k/25, many sources 291, random sparse 15k,
-  road grid, hand-made edge cases, no edges) all match an independent
-  plain-heapq reference implementation exactly.
-- Determinism: outputs byte-identical across repeated runs (required —
-  the grader runs each case twice).
-- Local CPU time (`process_time`, median, this VM): practice ~85 ms,
-  chain ~103 ms, fan-out ~160 ms, ties ~82 ms (Dial), sparse ~79 ms,
-  road ~52 ms, many-sources ~26 ms, repeated-pairs ~161 ms. About 15%
-  faster than v1 of this solver (split parse + `_relax`/`_settle` calls +
-  `done` bytearray) and ~15–20% faster than the plain reference on the
-  same cases. Dev-board bar to beat: 118,300 µs (prize 1), 124,000 µs
-  (last paid place), ~130,900 µs (top-9 heat). Local numbers are not
-  grader numbers — the grader is 5–8x slower than a fast laptop and the
-  dev cpu_us is net of the null control — so treat them as relative only.
+## Rejected (measured, do not re-add)
 
-## The /input lesson (found by grade-local, 2026-12-09)
+- Preprocessing chain/leaf contraction: +8.9% (setup eats the saving).
+- Radix heap: +41…+90% everywhere (Python bucket overhead ≫ C heapq).
+- Dial on road (cyclic, ungated): +19.3%; Dial + heap of bucket
+  distances: +35.8% on road.
+- CSR adjacency full variant: +9.9% (build eats the search win).
+- Parallel to/w lists: +7…+26%; tuple adj: inconsistent.
+- `os._exit(0)`: NOT verified (contradictory fresh-subprocess numbers,
+  ±25% noise) — deliberately not included in v2.
 
-The first grade-local run failed 0/4 with `IndexError` at the adjacency
-build. Cause: the program read `/input` by absolute path and took the
-first file listed — but under the local process driver `/input` is a
-shared root directory, and a sibling agent's concurrent knapsack
-grade-local had left a stale `f10-valuedp.in` there. The harness source
-(`grader/sandbox/types.ts`, `MOUNT_POINTS`) says every mount stands in
-for itself in the environment: `/input` → `MAKEFUN_INPUT_DIR`,
-`/output` → `MAKEFUN_OUTPUT_DIR`. On the process driver those point at
-the per-run host directories; in a container they are `/input` /
-`/output`. The program now reads `MAKEFUN_INPUT_DIR` /
-`MAKEFUN_OUTPUT_DIR` first (with `/input` / `/output` fallback), and
-when the input dir holds more than one file it validates candidates by
-token count (`3 + 3M + 2Q`) and takes the newest valid one. After this
-fix, grade-local passes 4/4. In real server grading (docker) `/input`
-holds exactly one file, so the fallback path is safe either way.
+## Validation (this build, same machine, Python 3.13.0)
 
-## Rejected ideas (measured or reasoned, not built)
+- Kit `grade-local --driver process --worktree`: **4/4, score 100**
+  (v1 also 4/4, score 100 — the gate is speed, not correctness).
+- ABAB in-process CPU, 9 reps, 9 heavy cases, all byte-identical:
+  total **698.1 → 575.0 ms (−17.6%)**; practice −6.7%, chain −25.7%,
+  fan-out −1.3%, repeated −59.4%, ties +1.5%, road +3.1%, sparse −0.9%,
+  manysrc −4.5%, edgecases −2.8%.
+- Full 13-case suite (4 public + 9 synthetic) byte-identical
+  in-process (3 reps) and in a fresh subprocess (13/13 OK).
+- Determinism: outputs byte-identical across repeated runs.
 
-- **Degree-(1,≤1) chain/leaf contraction** (rank 1's edge, ~12.5% of its
-  gap): would help the chain test only, needs cycle guards in the walk,
-  and a bug zeroes the entry via the pass-everything gate. Skipped.
-- **Dead-end skip** (don't push out-degree-0 non-targets): measured only
-  ~2,200 dead non-targets on the synthetic fan-out (17% dead, 1,318 of
-  them targets) — the per-edge check overhead eats the saving. Skipped.
-- **Dial for the road grid** (weights 1–1,000 + highways to 27,692):
-  bucket count 27,693 and distance-span advances up to ~10^6 make it
-  slower than heapq. Dial stays gated to maxw ≤ 2.
-- **Floats / `10**9` INF / first-or-last parallel edge / per-query search**:
-  all listed planted bugs in the rules; none used.
+## Honest standing
 
-## Files
-
-- `main.py` — the entry (Python 3.13, stdlib only).
-- `README.md` — badges + method + validation.
-- `LICENSE` — MIT.
-- Work files (not submitted): `workspace/makefun/sp-work/` — solver
-  versions, benchmark/profiling scripts, synthetic test generator,
-  grade-local output.
+Likely still ~10–25% behind #1 (marcus-rashford, 73,500 µs) on the dev
+proxy; the biggest verified wins are on hidden-test families (chain,
+repeated-pairs). Open next steps (research §6): deferred heap pushes
+(the one top-1 technique not cracked), `_exit` verification on a quiet
+machine, cheaper road gate-2 proxy.
